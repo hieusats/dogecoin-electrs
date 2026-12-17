@@ -571,7 +571,26 @@ impl Daemon {
         blockhash: &BlockHash,
         verbose: bool,
     ) -> Result<Value> {
-        self.request("getrawtransaction", json!([txid, verbose, blockhash]))
+        // Dogecoin Core 1.14 is based on Bitcoin Core 0.14, whose
+        // getrawtransaction takes no block hash (Bitcoin added it in 0.16)
+        // and rejects the call when one is passed. Ask by txid alone, which
+        // finds the transaction with -txindex=1 (or while it is in the
+        // mempool or still has unspent outputs).
+        match self.request("getrawtransaction", json!([txid, verbose])) {
+            Ok(value) => Ok(value),
+            // Without -txindex, read the transaction out of its block instead.
+            Err(e) if !verbose && !matches!(e.kind(), ErrorKind::Interrupt(_)) => {
+                debug!("getrawtransaction {} failed ({}), reading block {}", txid, e, blockhash);
+                let block = self.getblock(blockhash)?;
+                let tx = block
+                    .txdata
+                    .iter()
+                    .find(|tx| tx.txid() == *txid)
+                    .ok_or_else(|| format!("tx {} not found in block {}", txid, blockhash))?;
+                Ok(Value::String(serialize_hex(tx)))
+            }
+            Err(e) => Err(e),
+        }
     }
 
     pub fn getmempooltx(&self, txhash: &Txid) -> Result<Transaction> {
